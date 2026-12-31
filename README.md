@@ -14,6 +14,10 @@ Any other mirrors are for archival purposes only and their issues and MR's aren'
 
 ## Installation
 
+Use Python 3.11 or newer. Install with `python -m pip install -e .` in a virtual environment.
+The first calibrated fetch needs access to the ATLAS GroupData payloads through CVMFS,
+`CALIBPATH`, or HTTPS. The corrections package verifies and caches downloaded files.
+
 What you'll need on your system:
 
 1. To run against a local file:
@@ -22,6 +26,22 @@ What you'll need on your system:
   a. `servicex.yaml` file to a ServiceX instance.
 
 ## Usage
+
+### Jet calibration
+
+`fetch` uses the nominal Run 3 LLP1 `AntiKt4EMTopoJets` calibration from
+[`atlas-corrections-experimental` 1.0.0a3](https://pypi.org/project/atlas-corrections-experimental/1.0.0a3/)
+with the package's `emtopo.yaml`. Use FullSim MC for `signal`, `qcd`, `ttbar` and
+`cr_ttbar`, and collision data for `bib` and `cr_data`. Check simulation flavour
+before submitting remote inputs. The delivered tree distinguishes MC from data
+but lacks the original simulation metadata. FastSim is unsupported.
+
+ServiceX delivers the correction inputs alongside the training columns. The client
+recalibrates from constituent-scale momentum and applies the strict 40–500 GeV
+and |η| < 2.5 cuts and LooseBadLLP selection before matching and rotations.
+The Parquet fields `pt` (GeV), `eta` and `phi` now contain calibrated values.
+Missing calibration inputs fail the fetch. Regenerate older training samples
+before combining them with new outputs. See the [validation results](studies/calibration.md).
 
 ### Fetching Data
 
@@ -65,13 +85,11 @@ The dataset type:
 
 * `signal` - Expect to find LLP's and only emits jets that are aligned with the LLPs
 * `qcd` - Will extract all good jets
-* `data` - Will extract all good jets from events that have fired a signal trigger
+* `data` - Reserved for signal-triggered data. This training mode is not implemented.
 * `bib` - Will extract jets that match a BIB trigger, but not the tighter signal triggers.
 * `ttbar` - Will extract all good hadronic jets (per-jet EMF < 0.97) from ttbar events
 * `cr_ttbar` - Control region ttbar extraction (opposite-sign e-mu events, per-jet EMF > 0.97)
 * `cr_data` - Control region data extraction
-
-As of this writing only `qcd` and `signal` are implemented.
 
 ### Where can the data be located?
 

@@ -1,5 +1,6 @@
 import awkward as ak
 import numpy as np
+import pytest
 
 from calratio_training_data.training_query import convert_to_training_data
 from calratio_training_data.fetch import DataType
@@ -1030,3 +1031,84 @@ def test_track_and_mseg_empty_in_event():
     assert len(result_rot) == 1
     assert len(result_rot.tracks[0]) == 0
     assert len(result_rot.msegs[0]) == 0
+
+
+@pytest.mark.parametrize("datatype", list(DataType))
+def test_augmented_query(datatype, mocker):
+    from calratio_training_data.training_query import build_training_query
+    from calratio_training_data.calibration import calibration_plan
+
+    # As in the package's own planning tests, stub only the payload download.
+    mocker.patch("atlas_corrections_experimental._nominal.read_nominal")
+    plan = calibration_plan("test", datatype)
+    request = plan.extend().servicex(build_training_query(datatype))
+    assert plan.states == ("NOSYS",)
+    assert plan.physical("SmallR.pt") == "AntiKt4EMTopoJets.pt"
+    assert "Kt4EMTopoOriginEventShape.Density" in request.mapping
+    assert "AntiKt4EMTopoJets.GhostMuonSegmentCount" in request.mapping
+    assert {"event_type", "jet_clean", "clus_pt", "track_pT"} <= set(request.extra)
+    assert not {"runNumber", "eventNumber", "jet_pt", "jet_eta", "jet_phi"} & set(
+        request.extra
+    )
+    assert ("mcEventWeight" in request.extra) == (not plan.sample.data)
+    assert ("LLP_eta" in request.extra) == (datatype == DataType.SIGNAL)
+    assert ("jet_emf" in request.extra) == (
+        datatype in (DataType.BIB, DataType.TTBAR, DataType.CR_DATA, DataType.CR_TTBAR)
+    )
+
+
+def test_calibrated_delivery(mocker):
+    from atlas_corrections_experimental import (
+        Corrections,
+        NestedLeaf,
+        Resolver,
+        example_path,
+    )
+    from atlas_corrections_experimental.examples.synthetic import inputs, EXPECTED
+    from calratio_training_data import training_query as tq
+
+    try:
+        plan = Corrections.from_yaml(example_path("emtopo.yaml")).plan(
+            tier="LLP1", run=3, data=False, resolver=Resolver(offline=True)
+        )
+    except FileNotFoundError:
+        pytest.skip("Requires cached ATLAS calibration payloads")
+    mocker.patch.object(tq, "calibration_plan", return_value=plan)
+    req = plan.extend().servicex(tq.build_training_query(DataType.QCD))
+    # Build the ServiceX wire format, including nested moments for each jet.
+    raw = inputs()
+    arrays = {}
+    for key, leaf in req.mapping.items():
+        if isinstance(leaf, NestedLeaf):
+            arrays[leaf.lengths] = ak.num(raw[key], axis=2)
+            arrays[leaf.values] = ak.flatten(raw[key], axis=2)
+        else:
+            arrays[leaf] = raw[key]
+    for key in req.extra:
+        arrays[key] = ak.Array(
+            [[[7.0, 8.0]], []] if key.startswith("clus_") else [[1], []]
+        )
+    arrays.update(event_type=[1, 1], mcEventWeight=[2.0, 3.0])
+    delivery = mocker.patch.object(tq, "run_query", return_value=[ak.Array(arrays)])
+    config = tq.RunConfig(datatype=DataType.QCD)
+    (result,) = tq.fetch_raw_training_data("sample", config)
+    assert ak.to_list(result.eventNumber) == [10123]
+    assert ak.to_list(result.clus_pt) == [[[7, 8]]]
+    assert ak.to_list(result.jet_pt[0]) == pytest.approx([EXPECTED["CP"] / 1000])
+    assert delivery.call_args.args[1].provided_qastle == req.query.provided_qastle
+
+    arrays["event_type"] = [0, 0]
+    delivery.return_value = [ak.Array(arrays)]
+    with pytest.raises(ValueError, match="data/MC"):
+        list(tq.fetch_raw_training_data("sample", config))
+
+
+def test_no_servicex_files_is_an_error(mocker):
+    from calratio_training_data import training_query as tq
+
+    mocker.patch.object(tq, "deliver", return_value={"calratio_sample": []})
+    mocker.patch("calratio_training_data.sx_utils.build_sx_spec",
+                 return_value=(mocker.Mock(Sample=[mocker.Mock(Name="calratio_sample")]),
+                               "remote", None))
+    with pytest.raises(RuntimeError, match="no files"):
+        list(tq.run_query("sample", mocker.Mock()))
