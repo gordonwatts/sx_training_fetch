@@ -1033,6 +1033,19 @@ def test_track_and_mseg_empty_in_event():
     assert len(result_rot.msegs[0]) == 0
 
 
+@pytest.mark.parametrize(
+    "pt_mev, eta, expected",
+    [(25000, 0, False), (25001, -2.59, True), (50000, -2.6, False), (620000, 0, True)],
+)
+def test_request_clusters(pt_mev, eta, expected, mocker):
+    from calratio_training_data.training_query import request_clusters
+
+    jet = mocker.Mock()
+    jet.pt.return_value = pt_mev
+    jet.eta.return_value = eta
+    assert request_clusters(jet) is expected
+
+
 @pytest.mark.parametrize("datatype", list(DataType))
 def test_augmented_query(datatype, mocker):
     from calratio_training_data.training_query import build_training_query
@@ -1047,6 +1060,7 @@ def test_augmented_query(datatype, mocker):
     assert "Kt4EMTopoOriginEventShape.Density" in request.mapping
     assert "AntiKt4EMTopoJets.GhostMuonSegmentCount" in request.mapping
     assert {"event_type", "jet_clean", "clus_pt", "track_pT"} <= set(request.extra)
+    assert "jet_clusters_requested" in request.extra
     assert not {"runNumber", "eventNumber", "jet_pt", "jet_eta", "jet_phi"} & set(
         request.extra
     )

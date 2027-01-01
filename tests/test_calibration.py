@@ -15,14 +15,27 @@ def test_selection_uses_corrected_momentum_and_preserves_original_indices():
             dict(
                 eventNumber=123,
                 jet_clean=[1, 3, 2, 3, 1, 2, 3],
+                jet_clusters_requested=[1, 0, 1, 1, 1, 1, 1],
                 jet_emf=list(range(7)),
-                clus_pt=[[1, 2], [3], [4], [5], [6], [7], [8]],
+                clus_pt=[[1, 2], [], [4], [5], [6], [7], [8]],
                 track_pT=[11],
             ),
             dict(
-                eventNumber=456, jet_clean=[3], jet_emf=[0], clus_pt=[[9]], track_pT=[]
+                eventNumber=456,
+                jet_clean=[3],
+                jet_clusters_requested=[0],
+                jet_emf=[0],
+                clus_pt=[[]],
+                track_pT=[],
             ),
-            dict(eventNumber=789, jet_clean=[], jet_emf=[], clus_pt=[], track_pT=[]),
+            dict(
+                eventNumber=789,
+                jet_clean=[],
+                jet_clusters_requested=[],
+                jet_emf=[],
+                clus_pt=[],
+                track_pT=[],
+            ),
         ]
     )
     jets = ak.zip(
@@ -44,9 +57,31 @@ def test_selection_uses_corrected_momentum_and_preserves_original_indices():
     assert ak.to_list(out.jet_phi) == [[0, 2]]
     assert ak.to_list(out.jet_emf) == [[0, 2]]
     assert ak.to_list(out.clus_pt) == [[[1, 2], [4]]]
+    assert "jet_clusters_requested" not in out.fields
     assert ak.to_list(out.track_pT) == [[11]]
     raw["clus_pt"] = ak.Array([[[1]], [[2]], []])
     with pytest.raises(ValueError, match="clus_pt"):
+        select_training_jets(events)
+
+
+def test_selected_jet_with_skipped_clusters_raises():
+    raw = ak.Array(
+        {
+            "eventNumber": [101, 102],
+            "jet_clean": [[3], [3]],
+            "jet_clusters_requested": [[1], [0]],
+            "clus_pt": [[[]], [[]]],
+        }
+    )
+    jets = ak.zip(
+        {
+            "pt_mev": [[45000], [41000]],
+            "p4": ak.zip({"eta": [[0], [1]], "phi": [[0], [1]]}),
+        }
+    )
+    events = SimpleNamespace(raw=raw, nominal=SimpleNamespace(SmallR=jets))
+    # Only event 102 was prefiltered. Event 101 had no valid cluster links.
+    with pytest.raises(ValueError, match="skipped clusters.*event 102"):
         select_training_jets(events)
 
 

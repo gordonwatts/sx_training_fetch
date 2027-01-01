@@ -97,6 +97,11 @@ class CRTopLevelEvent(TopLevelEvent):
     muons: FADLStream[Muon_v1]
 
 
+def request_clusters(jet: Jet_v1) -> bool:
+    """Loose stored-jet cut for cluster transfer only. xAOD pT is in MeV."""
+    return jet.pt() > 25000.0 and abs(jet.eta()) < 2.6
+
+
 def build_preselection(data_type: DataType):
     # Start the query
     query_base = add_jet_selection_tool(
@@ -111,8 +116,8 @@ def build_preselection(data_type: DataType):
     if is_cr:
         query_base = trigger_cr_ttbar_filter(query_base)
 
-    # Keep every jet in xAOD order, including those outside the stored pT window.
-    # The correction projection reads the complete collection independently.
+    # Filter inside the constituent loop so each jet keeps its xAOD position,
+    # even when it has an empty cluster list. Calibration reads every jet.
     if is_cr:
         query_base_objects = query_base.Select(
             lambda e: CRTopLevelEvent(
@@ -133,7 +138,7 @@ def build_preselection(data_type: DataType):
                     [
                         cvt_to_raw_calocluster(cl)
                         for cl in j.constituentLinks()
-                        if cl.isValid()
+                        if request_clusters(j) and cl.isValid()
                     ]
                     for j in e.Jets(collection="AntiKt4EMTopoJets", calibrate=False)
                 ],  # type: ignore
@@ -168,7 +173,7 @@ def build_preselection(data_type: DataType):
                     [
                         cvt_to_raw_calocluster(cl)
                         for cl in j.constituentLinks()
-                        if cl.isValid()
+                        if request_clusters(j) and cl.isValid()
                     ]
                     for j in e.Jets(collection="AntiKt4EMTopoJets", calibrate=False)
                 ],  # type: ignore
@@ -254,9 +259,10 @@ def build_training_query(datatype: DataType):
             # Jets
             #
             "jet_clean": [llp_clean_regions(j) for j in e.jets],
+            "jet_clusters_requested": [1 if request_clusters(j) else 0 for j in e.jets],
             #
             # Clusters
-            #   Write out all clusters
+            #   Keep a nested list for every jet, empty if clusters were skipped.
             #   Layer definitions come from https://gitlab.cern.ch/atlas-phys-exotics-llp-mscrid
             #       /fullrun2analysis/DiVertAnalysisR21/-/blob/master/DiVertAnalysis/Root
             #       /RegionVarCalculator_calRatio.cxx?ref_type=heads#L381

@@ -52,10 +52,19 @@ def select_training_jets(events: Events) -> ak.Array:
         & (abs(eta) < 2.5)
         & ((raw.jet_clean & region) != 0)
     )
+    # An empty cluster list alone cannot distinguish a skipped jet from one
+    # with no valid links. Catch migrations before training drops empty lists.
+    missed = keep & (raw.jet_clusters_requested == 0)
+    if ak.any(missed):
+        event = raw.eventNumber[ak.any(missed, axis=1)][0]
+        raise ValueError(
+            f"ServiceX skipped clusters for a calibrated jet in event {event}. "
+            "Loosen the cluster preselection and rerun the fetch."
+        )
     columns = {
         name: raw[name][keep] if name.startswith(("clus_", "jet_")) else raw[name]
         for name in raw.fields
-        if name not in ("jet_clean", "event_type")
+        if name not in ("jet_clean", "jet_clusters_requested", "event_type")
     }
     columns.update(jet_pt=pt[keep], jet_eta=eta[keep], jet_phi=jets.p4.phi[keep])
     return ak.zip(columns, depth_limit=1)[ak.any(keep, axis=1)]
