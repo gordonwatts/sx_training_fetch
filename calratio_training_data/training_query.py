@@ -25,6 +25,7 @@ from func_adl_servicex_xaodr25.xAOD.vxtype import VxType
 from func_adl_servicex_xaodr25 import cpp_float
 from servicex import deliver
 
+from calratio_training_data.calibration import calibration_plan, is_data, select_training_jets
 from calratio_training_data.processing import do_rotations
 from calratio_training_data.triggers import trigger_bib_filter, trigger_cr_ttbar_filter
 
@@ -45,7 +46,7 @@ from calratio_training_data.constants import (
 from .cpp_xaod_utils import (
     add_jet_selection_tool,
     cvt_to_raw_calocluster,
-    jet_clean_llp,
+    llp_clean_regions,
     track_summary_value,
     particle_radiates,
 )
@@ -96,13 +97,9 @@ class CRTopLevelEvent(TopLevelEvent):
     muons: FADLStream[Muon_v1]
 
 
-def good_training_jet(jet: Jet_v1) -> bool:
-    """Check that the jet is suitable for training"""
-    return (
-        (jet.pt() / 1000.0 > 40 and jet.pt() / 1000.0 < 500)
-        and abs(jet.eta()) < 2.5
-        and jet_clean_llp(jet)
-    )
+def request_clusters(jet: Jet_v1) -> bool:
+    """Loose stored-jet cut for cluster transfer only. xAOD pT is in MeV."""
+    return jet.pt() > 25000.0 and abs(jet.eta()) < 2.6
 
 
 def build_preselection(data_type: DataType):
@@ -119,7 +116,8 @@ def build_preselection(data_type: DataType):
     if is_cr:
         query_base = trigger_cr_ttbar_filter(query_base)
 
-    # Do top level object filtering
+    # Filter inside the constituent loop so each jet keeps its xAOD position,
+    # even when it has an empty cluster list. Calibration reads every jet.
     if is_cr:
         query_base_objects = query_base.Select(
             lambda e: CRTopLevelEvent(
@@ -135,19 +133,14 @@ def build_preselection(data_type: DataType):
                     .Where(lambda t: t.isValid())  # type: ignore
                 ),
                 muon_segments=e.MuonSegments("MuonSegments"),
-                jets=[
-                    j
-                    for j in e.Jets(collection="AntiKt4EMTopoJets", calibrate=False)
-                    if good_training_jet(j)
-                ],  # type: ignore
+                jets=e.Jets(collection="AntiKt4EMTopoJets", calibrate=False),
                 jet_clusters=[
                     [
                         cvt_to_raw_calocluster(cl)
                         for cl in j.constituentLinks()
-                        if cl.isValid()
+                        if request_clusters(j) and cl.isValid()
                     ]
                     for j in e.Jets(collection="AntiKt4EMTopoJets", calibrate=False)
-                    if good_training_jet(j)
                 ],  # type: ignore
                 all_tracks=e.TrackParticles("InDetTrackParticles"),
                 topo_clusters=e.CaloClusters("CaloCalTopoClusters"),
@@ -175,19 +168,14 @@ def build_preselection(data_type: DataType):
                     .Where(lambda t: t.isValid())  # type: ignore
                 ),
                 muon_segments=e.MuonSegments("MuonSegments"),
-                jets=[
-                    j
-                    for j in e.Jets(collection="AntiKt4EMTopoJets", calibrate=False)
-                    if good_training_jet(j)
-                ],  # type: ignore
+                jets=e.Jets(collection="AntiKt4EMTopoJets", calibrate=False),
                 jet_clusters=[
                     [
                         cvt_to_raw_calocluster(cl)
                         for cl in j.constituentLinks()
-                        if cl.isValid()
+                        if request_clusters(j) and cl.isValid()
                     ]
                     for j in e.Jets(collection="AntiKt4EMTopoJets", calibrate=False)
-                    if good_training_jet(j)
                 ],  # type: ignore
                 all_tracks=e.TrackParticles("InDetTrackParticles"),
                 topo_clusters=e.CaloClusters("CaloCalTopoClusters"),
@@ -209,31 +197,19 @@ def build_preselection(data_type: DataType):
     return query_preselection
 
 
-def fetch_raw_training_data(
-    ds_name: str, config: RunConfig = RunConfig(ignore_cache=False, run_locally=False)
-):
-    """
-    Fetch the specified dataset.
+def build_training_query(datatype: DataType):
+    query_preselection = build_preselection(datatype)
+    simulation = not is_data(datatype)
+    # func_adl resolves the optional fields at query construction time.
+    is_signal = datatype == DataType.SIGNAL
+    is_cr = datatype in (DataType.CR_TTBAR, DataType.CR_DATA)
+    save_emf = is_cr or datatype in (DataType.BIB, DataType.TTBAR)
 
-    Args:
-        ds_name (str): The dataset identifier.
-        config (RunConfig): Run configuration options.
-    """
-    # Get the base query
-    query_preselection = build_preselection(config.datatype)
-
-    # Dictionary requires a constant test
-    is_signal = config.datatype == DataType.SIGNAL
-    is_bib = config.datatype == DataType.BIB
-    is_cr = config.datatype in (DataType.CR_TTBAR, DataType.CR_DATA)
-    is_ttbbar = config.datatype == DataType.TTBAR
-
-    # Query the run number, etc.
+    # The corrections package supplies eventNumber and runNumber automatically.
     query = query_preselection.Select(
         lambda e: {
-            "runNumber": e.event_info.runNumber(),
-            "eventNumber": e.event_info.eventNumber(),
-            "mcEventWeight": e.event_info.mcEventWeight(0),
+            "event_type": e.event_info.eventTypeBitmask(),
+            **({"mcEventWeight": e.event_info.mcEventWeight(0)} if simulation else {}),
             #
             # Track Info
             #
@@ -282,12 +258,11 @@ def fetch_raw_training_data(
             #
             # Jets
             #
-            "jet_pt": [j.pt() / 1000.0 for j in e.jets],
-            "jet_eta": [j.eta() for j in e.jets],
-            "jet_phi": [j.phi() for j in e.jets],
+            "jet_clean": [llp_clean_regions(j) for j in e.jets],
+            "jet_clusters_requested": [1 if request_clusters(j) else 0 for j in e.jets],
             #
             # Clusters
-            #   Write out all clusters
+            #   Keep a nested list for every jet, empty if clusters were skipped.
             #   Layer definitions come from https://gitlab.cern.ch/atlas-phys-exotics-llp-mscrid
             #       /fullrun2analysis/DiVertAnalysisR21/-/blob/master/DiVertAnalysis/Root
             #       /RegionVarCalculator_calRatio.cxx?ref_type=heads#L381
@@ -400,29 +375,35 @@ def fetch_raw_training_data(
                 {
                     "jet_emf": [j.getAttribute[cpp_float]("EMFrac") for j in e.jets],
                 }
-                if is_bib
+                if save_emf
                 else {}
             ),
             **(
                 {
                     "electron_charge": [el.charge() for el in e.electrons],
                     "muon_charge": [mu.charge() for mu in e.muons],
-                    "jet_emf": [j.getAttribute[cpp_float]("EMFrac") for j in e.jets],
                 }
                 if is_cr
-                else {}
-            ),
-            **(
-                {
-                    "jet_emf": [j.getAttribute[cpp_float]("EMFrac") for j in e.jets],
-                }
-                if is_ttbbar
                 else {}
             ),
         }
     )
 
-    return run_query(ds_name, query, config)
+    return query
+
+
+def fetch_raw_training_data(ds_name: str, config: RunConfig = RunConfig()):
+    """Calibrate before any jet-dependent selection, matching or rotation."""
+    plan = calibration_plan(ds_name, config.datatype)
+    request = plan.extend().servicex(build_training_query(config.datatype))
+    for arrays in run_query(ds_name, request.query, config):
+        batch = request.decode(arrays)
+        observed_data = (batch.raw.event_type & 1) == 0
+        if ak.any(observed_data != plan.sample.data):
+            raise ValueError("EventInfo data/MC flag disagrees with requested dataset type")
+        selected = select_training_jets(plan.apply(batch))
+        if len(selected):
+            yield selected
 
 
 def convert_to_training_data(
@@ -525,9 +506,6 @@ def convert_to_training_data(
     )
 
     event_mask = slice(None)
-
-    # Check to see if we have any jets that are missing clusters:
-    # no_cluster_mask = len(clusters.pt) == 0
 
     # If we are doing BIB, select only the jet with minimum EMF per event.
     if datatype == DataType.BIB:
@@ -658,7 +636,7 @@ def convert_to_training_data(
         clusters = clusters[emf_mask]
 
     # If there are no jets, then we don't need to do any of this.
-    if len(jets) == 0:
+    if not ak.any(ak.num(jets) > 0):
         return ak.Array([])  # type: ignore
 
     # Compute DeltaR between each jet and all tracks in the same event
@@ -890,15 +868,18 @@ def run_query(
             spec, servicex_name=backend_name, ignore_local_cache=config.ignore_cache
         )
 
-    # Work one file at a time to return the results.
+    # Bound the number of unfiltered jets and nested constituents in memory.
     if sx_result is None:
         raise ValueError("No result from ServiceX!")
 
     entries = 0
     sample_name = spec.Sample[0].Name  # type: ignore
+    if not sx_result[sample_name]:
+        raise RuntimeError(f"ServiceX returned no files for {sample_name}")
     for file in sx_result[sample_name]:
-        f_data = uproot.open(file)["atlas_xaod_tree"].arrays()  # type: ignore
-        entries += len(f_data)
-        yield f_data  # type: ignore
+        with uproot.open(file) as root:
+            for chunk in root["atlas_xaod_tree"].iterate(step_size=1000, library="ak"):
+                entries += len(chunk)
+                yield chunk
 
     logging.info(f"Received {entries} entries.")

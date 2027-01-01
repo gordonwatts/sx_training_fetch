@@ -23,6 +23,13 @@ What you'll need on your system:
 
 ## Usage
 
+### Jet calibration
+
+`fetch` uses the nominal Run 3 LLP1 `AntiKt4EMTopoJets` calibration from
+[`atlas-corrections-experimental`](https://pypi.org/project/atlas-corrections-experimental/)
+with the package's `emtopo.yaml`. Use FullSim MC for `signal`, `qcd`, `ttbar` and
+`cr_ttbar`, and collision data for `bib` and `cr_data`.
+
 ### Fetching Data
 
 This command fetches the data from a sample and formats it as regular training input.

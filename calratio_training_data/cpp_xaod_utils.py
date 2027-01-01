@@ -146,7 +146,7 @@ def add_jet_selection_tool(
             "metadata_type": "inject_code",
             "name": "jet_tool_{tool_name}",
             "header_includes": ["JetSelectorTools/JetCleaningTool.h"],
-            "private_members": [f"IJetSelector *{tool_name};"],
+            "private_members": [f"JetCleaningTool *{tool_name};"],
             "instance_initialization": [
                 f'{tool_name}(new JetCleaningTool("{tool_name}"))'
             ],
@@ -193,6 +193,46 @@ def jet_clean_llp(jet: Jet_v1) -> bool:
     Returns:
         bool: Did the jet pass?
     """
+    ...
+
+
+def _clean_regions(s: ObjectStream[T], a: ast.Call) -> Tuple[ObjectStream[T], ast.Call]:
+    # LooseBadLLP uses |eta| < 2 and < 2.8. Within our |eta| < 2.5
+    # acceptance only two decisions are possible. pT must be positive, but
+    # the charged-fraction cut is disabled for this working point.
+    code = [
+        "const auto* j = jet;",
+        "int result = 0;",
+        'if (j->isAvailable<char>("DFCommonJets_jetClean_LooseBadLLP")) {',
+        "  result = m_jetCleaning_llp->keep(*j) ? 3 : 0;",
+        "} else {",
+        "  auto pass = [&](double eta) {",
+        # Each list item becomes a complete C++ statement in func_adl.
+        "    return static_cast<bool>(m_jetCleaning_llp->accept("
+        '      j->getAttribute<float>("EMFrac"), j->getAttribute<float>("HECFrac"),'
+        '      j->getAttribute<float>("LArQuality"), j->getAttribute<float>("HECQuality"),'
+        '      0., eta, 40000., j->getAttribute<float>("FracSamplingMax"),'
+        '      j->getAttribute<float>("NegativeE"), j->getAttribute<float>("AverageLArQF"), -1));',
+        "  };",
+        "  result = (pass(0.) ? 1 : 0) | (pass(2.) ? 2 : 0);",
+        "}",
+    ]
+    return s.MetaData(
+        {
+            "metadata_type": "add_cpp_function",
+            "name": "llp_clean_regions",
+            "code": code,
+            "result": "result",
+            "include_files": [],
+            "arguments": ["jet"],
+            "return_type": "int",
+        }
+    ), a
+
+
+@func_adl_callable(_clean_regions)
+def llp_clean_regions(jet: Jet_v1) -> int:
+    """Native LooseBadLLP decisions for central (bit 0) and forward (bit 1) jets."""
     ...
 
 
